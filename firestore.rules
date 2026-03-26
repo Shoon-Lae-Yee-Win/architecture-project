@@ -1,0 +1,184 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - name: string (required)
+    //   - email: string (required, format: email)
+    //   - role: string (required, enum: ["admin", "client"])
+    //   - phone: string (optional)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: projects
+    // Document ID: {projectId}
+    // Fields:
+    //   - title: string (required)
+    //   - description: string (required)
+    //   - image: string (required, format: URL)
+    //   - category: string (required)
+    //   - likes: number (required, default: 0)
+    //   - isPublic: bool (required)
+    //   - architectId: string (required, owner)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: messages
+    // Document ID: {messageId}
+    // Fields:
+    //   - senderId: string (required)
+    //   - receiverId: string (required)
+    //   - content: string (required)
+    //   - projectId: string (optional)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: bookings
+    // Document ID: {bookingId}
+    // Fields:
+    //   - clientId: string (required)
+    //   - architectId: string (required)
+    //   - date: string (required, format: YYYY-MM-DD)
+    //   - time: string (required, format: HH:MM)
+    //   - status: string (required, enum: ["pending", "confirmed", "rejected"])
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: proposals
+    // Document ID: {proposalId}
+    // Fields:
+    //   - clientId: string (required)
+    //   - architectId: string (required)
+    //   - title: string (required)
+    //   - description: string (required)
+    //   - images: list (required, strings)
+    //   - createdAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "kumoyuki123@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['name', 'email', 'role', 'phone', 'createdAt']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             isValidEmail(data.email) &&
+             data.role in ['admin', 'client'] &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() < 20)) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return hasOnlyAllowedFields(['title', 'description', 'image', 'category', 'likes', 'isPublic', 'architectId', 'createdAt']) &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.description is string && data.description.size() > 0 && data.description.size() < 5000 &&
+             isValidUrl(data.image) &&
+             data.category is string &&
+             data.likes is number &&
+             data.isPublic is bool &&
+             data.architectId is string &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return hasOnlyAllowedFields(['senderId', 'receiverId', 'content', 'projectId', 'createdAt']) &&
+             data.senderId is string &&
+             data.receiverId is string &&
+             data.content is string && data.content.size() > 0 && data.content.size() < 2000 &&
+             (!('projectId' in data) || data.projectId is string) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return hasOnlyAllowedFields(['clientId', 'architectId', 'date', 'time', 'status', 'createdAt']) &&
+             data.clientId is string &&
+             data.architectId is string &&
+             data.date is string &&
+             data.time is string &&
+             data.status in ['pending', 'confirmed', 'rejected'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidProposal(data) {
+      return hasOnlyAllowedFields(['clientId', 'architectId', 'title', 'description', 'images', 'createdAt']) &&
+             data.clientId is string &&
+             data.architectId is string &&
+             data.title is string && data.title.size() > 0 &&
+             data.description is string &&
+             data.images is list &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() && isValidUser(request.resource.data) && (isOwner(userId) && request.resource.data.role == 'client' || isAdmin());
+      allow update: if isAuthenticated() && isValidUser(request.resource.data) && (isOwner(userId) && request.resource.data.role == resource.data.role || isAdmin());
+    }
+
+    match /projects/{projectId} {
+      allow read: if resource.data.isPublic == true || isAuthenticated() && (resource.data.architectId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidProject(request.resource.data);
+      allow update: if isAdmin() && isValidProject(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /messages/{messageId} {
+      allow read: if isAuthenticated() && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && isValidMessage(request.resource.data) && request.resource.data.senderId == request.auth.uid;
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if isAuthenticated() && (resource.data.clientId == request.auth.uid || resource.data.architectId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && isValidBooking(request.resource.data) && request.resource.data.clientId == request.auth.uid;
+      allow update: if isAuthenticated() && (isAdmin() || (isOwner(resource.data.clientId) && request.resource.data.status == resource.data.status));
+    }
+
+    match /proposals/{proposalId} {
+      allow read: if isAuthenticated() && (resource.data.clientId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidProposal(request.resource.data);
+      allow update: if isAdmin() && isValidProposal(request.resource.data);
+      allow delete: if isAdmin();
+    }
+  }
+}
